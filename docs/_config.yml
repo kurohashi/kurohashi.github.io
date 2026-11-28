@@ -1,6 +1,6 @@
 # Site Settings
-title: "Scaling Delivery Capacity: Architecture, Data Model, and Redis Design"
-description: "Architecture, data model, and Redis design for scaling fulfillment center delivery capacity, atomic reservations, and persistence."
+title: "Production Engineering Field Notes"
+description: "Real-world engineering experiences, live-environment postmortems, and architecture deep dives from scaling high-throughput production systems."
 url: "https://kurohashi.github.io"
 baseurl: "/tech"   # repo name
 
@@ -12,7 +12,7 @@ remote_theme: just-the-docs/just-the-docs
 color_scheme: light
 
 # Footer
-footer_content: "© Scaling Delivery Capacity"
+footer_content: "© Shubham Srivastava — Production Engineering Field Notes"
 
 # Aux links (top right)
 # aux_links:
@@ -50,6 +50,7 @@ plugins:
 # Navigation (used by themes)
 header_pages:
   - index.md
+  - scaling-delivery-capacity.md
   - sql-prep-stmt.md
   - rbac-abac.md
 

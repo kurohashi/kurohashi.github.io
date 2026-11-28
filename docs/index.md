@@ -1,253 +1,664 @@
-# Scaling Delivery Capacity: Architecture, Data Model, and Redis Design
-
-## Executive summary
-
-A fulfillment center can accept only a finite number of orders and total weight for each service date. We built a capacity feature to enforce both limits and find the earliest date that can fulfill a customer’s current cart.
-
-The initial database-backed implementation was correct at modest traffic. At larger scale, delivery-date lookups were repeated throughout the customer app, each lookup could inspect multiple dates, and order placement continuously changed capacity. Database load and response time grew on a customer-facing path.
-
-The design described here moves frequent reads to Redis, makes reservations atomic, and persists changes durably to the database asynchronously. The database remains the durable source of truth; Redis is the fast operational view.
-
-## Goals and non-goals
-
-**Goals**
-
-- Enforce per-day maximum order count and maximum order weight.
-- Select the earliest eligible service date for a cart.
-- Scope capacity rules by fulfillment center and customer segment.
-- Support concurrent orders without overselling capacity.
-- Reduce repeated database reads from delivery-date checks.
-- Recover Redis state and safely persist updates.
-
-**Non-goals**
-
-- Replacing warehouse routing or dispatch optimization.
-- Treating a read-only availability result as a guaranteed reservation.
-- Using Redis as the only durable record of accepted orders.
-
-## Domain model and naming
-
-The example uses renamed, illustrative tables and columns. Adapt types and names to the application’s conventions.
-
-CREATE TABLE fulfillment_capacity_rules (
-  rule_id BIGINT NOT NULL AUTO_INCREMENT,
-  max_daily_weight DECIMAL(18,2) NOT NULL,
-  max_daily_orders INT NOT NULL,
-  customer_segment_id BIGINT DEFAULT NULL,
-  fulfillment_center_id BIGINT NOT NULL,
-  is_active TINYINT DEFAULT 1,
-  is_archived TINYINT DEFAULT 0,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    ON UPDATE CURRENT_TIMESTAMP,
-  created_by VARCHAR(100) DEFAULT NULL,
-  updated_by VARCHAR(100) DEFAULT NULL,
-  PRIMARY KEY (rule_id),
-  KEY idx_center (fulfillment_center_id),
-  KEY idx_customer_segment (customer_segment_id)
-);
-
-CREATE TABLE fulfillment_capacity_by_day (
-  daily_capacity_id BIGINT NOT NULL AUTO_INCREMENT,
-  service_date DATE NOT NULL,
-  capacity_rule_id BIGINT NOT NULL,
-  reserved_weight DECIMAL(18,2) NOT NULL,
-  reserved_order_count INT NOT NULL,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    ON UPDATE CURRENT_TIMESTAMP,
-  PRIMARY KEY (daily_capacity_id),
-  UNIQUE KEY uk_service_date_rule (service_date, capacity_rule_id),
-  KEY idx_service_date (service_date),
-  KEY idx_capacity_rule (capacity_rule_id),
-  CONSTRAINT fk_daily_capacity_rule
-    FOREIGN KEY (capacity_rule_id)
-    REFERENCES fulfillment_capacity_rules (rule_id)
-    ON DELETE CASCADE
-);
-
-`fulfillment_capacity_rules` defines limits for a fulfillment center and customer segment. `fulfillment_capacity_by_day` stores usage for a specific date and rule. In this document, `reserved_weight` and `reserved_order_count` are usage counters. If the existing database stores remaining capacity instead, keep that convention consistent across all operations.
-
-## Capacity decision
-
-For a candidate date, the order fits only when both constraints remain within their limits:
-
-reservedWeight + requestedWeight <= maxDailyWeight
-reservedOrders + 1 <= maxDailyOrders
-
-The date-selection loop starts at the requested or current eligible date and checks dates in ascending order. It returns the first date that satisfies both constraints. The search should have a configured planning horizon so a missing or exhausted schedule cannot cause an unbounded scan.
-
-## System architecture
-
-flowchart LR
-    APP[Customer app] --> API[Delivery capacity API]
-    API --> CACHE[Redis capacity view]
-    API --> RESERVE[Atomic reservation script]
-    RESERVE --> CACHE
-    RESERVE --> EVENTS[Durable reservation event]
-    EVENTS --> WORKER[Persistence worker]
-    WORKER --> DB[(Relational database)]
-    DB --> REBUILD[Cache rebuild or warm-up]
-    REBUILD --> CACHE
-    ADMIN[Capacity configuration] --> DB
-    ADMIN --> INVALIDATE[Refresh or invalidate cache]
-    INVALIDATE --> CACHE
-
-The read path uses Redis for low-latency candidate-date checks. The reservation path must atomically validate and claim capacity. A persistence worker writes durable changes to the relational database. Configuration changes must refresh or invalidate affected cache entries.
-
-## Redis key design
-
-Keys are grouped by the same scope used to resolve capacity: fulfillment center and customer segment. Use an explicit token such as `default` for a rule with no segment; do not rely on an empty key component.
-
-### Daily capacity hash
-
-capacity:day:{centerId}:{segmentId}:{serviceDate}
-
-Example:
-
-HSET capacity:day:42:3:2026-11-15 \
-  ruleId 781 \
-  maxWeight 5000.00 \
-  maxOrders 120 \
-  reservedWeight 3475.50 \
-  reservedOrders 83 \
-  active 1 \
-  version 16
-
-`maxWeight` and `maxOrders` come from the active rule. The reserved fields represent current usage. `version` can help identify stale cache values or coordinate updates. Keep numeric representations consistent; for precise decimal weight, use integer units (for example, grams) in Redis scripts to avoid floating-point rounding issues.
-
-### Sorted date index
-
-capacity:dates:{centerId}:{segmentId}
-
-Store service dates as members ordered by a numeric date score, such as epoch-day:
-
-ZADD capacity:dates:42:3 20773 2026-11-15
-ZADD capacity:dates:42:3 20774 2026-11-16
-
-The API queries from the requested date forward and checks the corresponding hashes. Keep the index bounded to the booking horizon and ensure hashes and index members are refreshed together.
-
-### Rule cache
-
-capacity:rule:{centerId}:{segmentId}
-
-Example hash fields include `ruleId`, `maxWeight`, `maxOrders`, `active`, and `version`. This avoids a database lookup merely to resolve applicable limits. If rule resolution has fallback precedence (segment-specific, then default), encode that precedence explicitly in the application and cache invalidation logic.
-
-## Read flow: find the earliest available date
-
-sequenceDiagram
-    participant C as Customer app
-    participant A as Capacity API
-    participant R as Redis
-    C->>A: Check dates for cart
-    A->>R: Resolve rule and fetch candidate dates
-    loop Candidate dates in ascending order
-        A->>R: Read daily capacity hash
-        R-->>A: Limits, usage, active status
-        A->>A: Check weight and order-count limits
-    end
-    A-->>C: Earliest available date (or no date)
-
-A practical lookup procedure is:
-
-1. Resolve the applicable rule for the fulfillment center and customer segment.
-2. Read candidate dates from the sorted index, starting at the requested date.
-3. Fetch each date’s capacity record, preferably using pipelined reads for a bounded batch.
-4. Skip dates that are inactive, missing, or full.
-5. Return the first date satisfying both limits, or a clear no-capacity result when the horizon is exhausted.
-
-This is an availability estimate, not a promise. Capacity may be consumed before the customer submits the order; checkout must reserve it again atomically.
-
-## Write flow: atomic reservation
-
-A reservation validates and increments both usage counters as one indivisible operation. A Redis Lua script can perform this check-and-update against the daily hash. If the date is full, the application tries the next candidate date.
-
-Conceptually:
-
-if active
-   and reservedWeight + requestedWeight <= maxWeight
-   and reservedOrders + 1 <= maxOrders then
-    reservedWeight = reservedWeight + requestedWeight
-    reservedOrders = reservedOrders + 1
-    return RESERVED
-else
-    return FULL
-end
-
-Do not implement this as separate `GET`/check and `INCR` operations. Two concurrent requests can both observe the same remaining capacity and overbook the date. Use integer weight units in the script where possible; define explicit overflow and input validation behavior.
-
-sequenceDiagram
-    participant O as Order service
-    participant R as Redis
-    participant Q as Durable event log
-    participant W as Persistence worker
-    participant D as Database
-    O->>R: Atomic reserve(date, weight, idempotency key)
-    alt Capacity available
-        R->>R: Validate both limits and increment usage
-        R->>Q: Record reservation event atomically
-        R-->>O: RESERVED
-        Q-->>W: Deliver event
-        W->>D: Apply event idempotently
-        D-->>W: Commit
-    else Capacity full
-        R-->>O: FULL
-        O->>R: Try next candidate date
-    end
-
-The durable event must not be a best-effort side effect after a successful Redis update. Use a mechanism that safely couples the capacity mutation and event recording (for example, a Redis Stream entry written inside the same Lua operation, with appropriate Redis durability settings). If Redis persistence and database persistence cannot be made transactionally atomic, define reconciliation and recovery behavior for partial failures.
-
-## Cancellation, rescheduling, and idempotency
-
-A cancellation releases the reservation by decrementing the weight and order count for the original date. A reschedule releases the old date and reserves the new date. These transitions need their own concurrency and failure handling:
-
-- Associate each reservation with an order ID and a unique event ID.
-- Make reserve, release, and reschedule operations idempotent.
-- Reject duplicate events rather than applying counters twice.
-- Prevent counters from becoming negative.
-- Define behavior when the new date cannot be reserved; do not release the old reservation until the reschedule policy is clear.
-- Keep an audit trail sufficient to reconcile Redis counters with accepted orders.
-
-For multi-date or multi-key operations, consider the atomicity boundary carefully. Redis scripts are atomic on Redis, but a script cannot by itself provide a distributed transaction with the relational database.
-
-## Persistence and recovery
-
-Redis serves the fast operational view; the database remains the durable source of truth in this design. A worker consumes reservation events and persists them idempotently. It should retry transient database failures, track processed event IDs, and expose queue age and failure metrics.
-
-A recovery process should be able to rebuild the Redis view from durable database records. A typical sequence is:
-
-1. Load active capacity rules and daily usage for the configured booking horizon.
-2. Populate rule hashes, daily hashes, and date indexes.
-3. Validate counts and weights against durable order/reservation records.
-4. Resume or replay pending events without double-applying them.
-5. Route traffic to the rebuilt cache once it passes consistency checks.
-
-Configuration updates also require a defined cache policy: update relevant keys, invalidate them and repopulate, or version the rules so readers can detect stale data. Set TTLs only when their expiry behavior is safe; an expired capacity hash should not silently mean unlimited capacity.
-
-## Operational considerations
-
-**Observability:** Track lookup latency, dates scanned per lookup, Redis hit/miss rates, reservation success/full rates, script errors, persistence lag, retries, and cache rebuild duration.
-
-**Capacity semantics:** Define whether an order counts at reservation, confirmation, or dispatch. Apply the same lifecycle consistently to cancellations and failed payments.
-
-**Precision:** Use a fixed unit such as grams for weight counters and convert at the boundary. Avoid floating-point arithmetic in atomic capacity checks.
-
-**Missing data:** Treat a missing or malformed capacity hash as an explicit cache miss or unavailable state. Do not interpret missing limits as unlimited capacity.
-
-**Date and timezone handling:** Use the fulfillment center’s business timezone to determine service dates. Store and compare normalized date values; a UTC timestamp near midnight must not shift an order into the wrong local service day.
-
-**Scaling the lookup:** Bound the planning horizon and batch reads where appropriate. Redis reduces database load, but scanning a large number of dates for every request can still be wasteful. Consider precomputing candidate dates or maintaining an index of dates with possible capacity if measurements show date scans remain expensive.
-
-## Trade-offs
-
-Redis improves read latency and absorbs frequent availability checks, but it adds operational complexity. The system must handle cache freshness, concurrency, event durability, retries, recovery, and reconciliation. The performance benefit is worthwhile when date lookup traffic is high, provided the consistency model is explicit and tested.
-
-## Rollout and validation
-
-A safe rollout can compare Redis decisions with the existing database calculation before Redis becomes authoritative for reads. Measure disagreement rates, verify cache rebuilds, and test concurrent reservations at the daily limits. Include tests for the final available order, weight exactly at the limit, simultaneous requests, cancellation, rescheduling, duplicate event delivery, worker downtime, Redis restart, and configuration changes.
-
-## Conclusion
-
-The original feature solved a real operational problem: matching customer delivery promises to warehouse capacity. At scale, repeated database-backed scans made that calculation too expensive for a high-traffic app path.
-
-Redis provides a fast lookup view, while atomic reservations protect capacity under concurrency. Durable events, idempotent persistence, and a tested rebuild path keep the speed improvement from compromising correctness. The central design principle is simple: availability checks can be cached, but accepting an order must be an atomic, recoverable reservation.
+---
+layout: default
+title: Home
+nav_order: 1
+---
+
+<style>
+  .blog-landing {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: #1e293b;
+    line-height: 1.65;
+  }
+
+  /* Hero Section */
+  .hero-banner {
+    background: linear-gradient(135deg, #0b1120 0%, #172554 50%, #064e3b 100%);
+    color: #f8fafc;
+    border-radius: 16px;
+    padding: 3rem 2.5rem 2.5rem;
+    margin-bottom: 2.25rem;
+    position: relative;
+    overflow: hidden;
+    box-shadow: 0 22px 45px -15px rgba(11, 17, 32, 0.45);
+  }
+
+  .hero-banner::after {
+    content: "";
+    position: absolute;
+    top: -35%;
+    right: -10%;
+    width: 400px;
+    height: 400px;
+    background: radial-gradient(circle, rgba(56, 189, 248, 0.22) 0%, rgba(16, 185, 129, 0.06) 55%, transparent 75%);
+    pointer-events: none;
+  }
+
+  .hero-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.74rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: #38bdf8;
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    padding: 0.35rem 0.85rem;
+    border-radius: 999px;
+    margin-bottom: 1.2rem;
+  }
+
+  .hero-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #10b981;
+    box-shadow: 0 0 8px #10b981;
+  }
+
+  .hero-banner h1 {
+    font-size: 2.3rem;
+    font-weight: 800;
+    line-height: 1.18;
+    margin: 0 0 1rem 0;
+    color: #ffffff;
+    border: none;
+    max-width: 760px;
+  }
+
+  .hero-subtitle {
+    font-size: 1.06rem;
+    color: #cbd5e1;
+    max-width: 700px;
+    margin: 0 0 1.75rem 0;
+  }
+
+  .hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.85rem;
+    margin-bottom: 2rem;
+  }
+
+  .btn-primary-hero {
+    display: inline-block;
+    background: #38bdf8;
+    color: #0f172a !important;
+    font-weight: 700;
+    font-size: 0.92rem;
+    padding: 0.72rem 1.45rem;
+    border-radius: 8px;
+    text-decoration: none !important;
+    transition: transform 0.15s ease, background 0.15s ease;
+  }
+
+  .btn-primary-hero:hover {
+    background: #7dd3fc;
+    transform: translateY(-1px);
+  }
+
+  .btn-secondary-hero {
+    display: inline-block;
+    background: rgba(255, 255, 255, 0.08);
+    color: #f8fafc !important;
+    font-weight: 600;
+    font-size: 0.92rem;
+    padding: 0.72rem 1.45rem;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    text-decoration: none !important;
+    transition: background 0.15s ease;
+  }
+
+  .btn-secondary-hero:hover {
+    background: rgba(255, 255, 255, 0.16);
+  }
+
+  .hero-stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 1rem;
+    padding-top: 1.35rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.14);
+  }
+
+  .hero-stat-item {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .hero-stat-label {
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: #94a3b8;
+    font-weight: 600;
+  }
+
+  .hero-stat-value {
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: #f8fafc;
+    margin-top: 0.15rem;
+  }
+
+  /* Section Header */
+  .section-header {
+    margin-bottom: 1.25rem;
+  }
+
+  .section-header h2 {
+    font-size: 1.48rem;
+    font-weight: 800;
+    color: #0f172a;
+    margin: 0 0 0.3rem 0;
+    border: none;
+  }
+
+  .section-header p {
+    color: #64748b;
+    font-size: 0.95rem;
+    margin: 0;
+  }
+
+  /* Reality Check Grid (Textbook vs Live) */
+  .reality-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 1rem;
+    margin-bottom: 2.75rem;
+  }
+
+  .reality-card {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+
+  .reality-label {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #0369a1;
+  }
+
+  .reality-card h3 {
+    font-size: 1rem;
+    font-weight: 700;
+    margin: 0;
+    color: #0f172a;
+  }
+
+  .reality-vs {
+    font-size: 0.85rem;
+    color: #475569;
+    margin: 0;
+  }
+
+  .reality-vs strong {
+    color: #0f172a;
+  }
+
+  /* Article Cards */
+  .stories-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1.35rem;
+    margin-bottom: 2.75rem;
+  }
+
+  .story-card {
+    display: block;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-left: 5px solid #0284c7;
+    border-radius: 12px;
+    padding: 1.6rem;
+    text-decoration: none !important;
+    color: inherit !important;
+    transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+  }
+
+  .story-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 14px 28px -10px rgba(15, 23, 42, 0.13);
+    border-color: #0284c7;
+  }
+
+  .story-card.incident {
+    border-left-color: #e11d48;
+  }
+
+  .story-card.incident:hover {
+    border-color: #e11d48;
+  }
+
+  .story-card.security {
+    border-left-color: #059669;
+  }
+
+  .story-card.security:hover {
+    border-color: #059669;
+  }
+
+  .story-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.7rem;
+  }
+
+  .story-badge {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    padding: 0.22rem 0.62rem;
+    border-radius: 6px;
+  }
+
+  .badge-scale {
+    background: #e0f2fe;
+    color: #0369a1;
+  }
+
+  .badge-incident {
+    background: #ffe4e6;
+    color: #be123c;
+  }
+
+  .badge-security {
+    background: #d1fae5;
+    color: #047857;
+  }
+
+  .story-tag {
+    font-size: 0.75rem;
+    color: #475569;
+    background: #f1f5f9;
+    padding: 0.18rem 0.55rem;
+    border-radius: 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  .story-card h3 {
+    font-size: 1.24rem;
+    font-weight: 800;
+    color: #0f172a;
+    margin: 0 0 0.55rem 0;
+  }
+
+  .story-summary {
+    font-size: 0.94rem;
+    color: #475569;
+    margin: 0 0 1rem 0;
+  }
+
+  .story-breakdown {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 0.75rem;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 0.85rem 1rem;
+    margin-bottom: 1rem;
+  }
+
+  .breakdown-item {
+    font-size: 0.82rem;
+    color: #334155;
+  }
+
+  .breakdown-item strong {
+    display: block;
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #64748b;
+    margin-bottom: 0.15rem;
+  }
+
+  .story-cta {
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: #0284c7;
+  }
+
+  .story-card.incident .story-cta {
+    color: #be123c;
+  }
+
+  .story-card.security .story-cta {
+    color: #047857;
+  }
+
+  /* Playbook Steps */
+  .playbook-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 1rem;
+    margin-bottom: 2.75rem;
+  }
+
+  .playbook-step {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 1.2rem;
+  }
+
+  .step-num {
+    display: inline-block;
+    font-size: 0.75rem;
+    font-weight: 800;
+    color: #0284c7;
+    background: #e0f2fe;
+    padding: 0.15rem 0.55rem;
+    border-radius: 999px;
+    margin-bottom: 0.6rem;
+  }
+
+  .playbook-step h3 {
+    font-size: 0.96rem;
+    font-weight: 700;
+    color: #0f172a;
+    margin: 0 0 0.35rem 0;
+  }
+
+  .playbook-step p {
+    font-size: 0.84rem;
+    color: #475569;
+    margin: 0;
+  }
+
+  /* Lessons & Philosophy Box */
+  .lessons-box {
+    background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
+    border: 1px solid #cbd5e1;
+    border-radius: 14px;
+    padding: 1.75rem;
+    margin-bottom: 2rem;
+  }
+
+  .lessons-box h2 {
+    font-size: 1.28rem;
+    font-weight: 800;
+    margin: 0 0 0.85rem 0;
+    color: #0f172a;
+    border: none;
+  }
+
+  .lessons-list {
+    margin: 0;
+    padding-left: 1.2rem;
+  }
+
+  .lessons-list li {
+    font-size: 0.92rem;
+    color: #334155;
+    margin-bottom: 0.6rem;
+  }
+
+  .lessons-list li:last-child {
+    margin-bottom: 0;
+  }
+
+  .author-strip {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    background: #0f172a;
+    color: #e2e8f0;
+    border-radius: 12px;
+    padding: 1.25rem 1.5rem;
+  }
+
+  .author-strip strong {
+    color: #ffffff;
+    font-size: 0.98rem;
+  }
+
+  .author-strip p {
+    margin: 0.2rem 0 0 0;
+    font-size: 0.85rem;
+    color: #94a3b8;
+  }
+
+  .author-link {
+    display: inline-block;
+    background: rgba(56, 189, 248, 0.16);
+    color: #38bdf8 !important;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    padding: 0.5rem 1rem;
+    border-radius: 8px;
+    font-size: 0.85rem;
+    font-weight: 700;
+    text-decoration: none !important;
+  }
+
+  .author-link:hover {
+    background: rgba(56, 189, 248, 0.28);
+  }
+</style>
+
+<div class="blog-landing">
+
+  <section class="hero-banner">
+    <div class="hero-eyebrow">
+      <span class="hero-dot"></span>
+      Live Production Engineering Field Notes
+    </div>
+    <h1>When Clean Diagrams Meet Live Production Traffic</h1>
+    <p class="hero-subtitle">
+      Most engineering blogs stop at the whiteboard. This collection documents what happens <em>after</em> deployment&mdash;when real customer traffic, concurrent checkouts, database connection limits, and multi-tenant edge cases force systems to evolve under pressure.
+    </p>
+    <div class="hero-actions">
+      <a href="#case-studies" class="btn-primary-hero">Explore Production Chronicles &darr;</a>
+      <a href="#playbook" class="btn-secondary-hero">How We Debug &amp; Architect</a>
+    </div>
+    <div class="hero-stats">
+      <div class="hero-stat-item">
+        <span class="hero-stat-label">Focus</span>
+        <span class="hero-stat-value">Live Incidents &amp; Scale</span>
+      </div>
+      <div class="hero-stat-item">
+        <span class="hero-stat-label">Core Stack</span>
+        <span class="hero-stat-value">Node.js &middot; MySQL &middot; Redis</span>
+      </div>
+      <div class="hero-stat-item">
+        <span class="hero-stat-label">Domains</span>
+        <span class="hero-stat-value">OMS / IMS &middot; B2B Logistics</span>
+      </div>
+      <div class="hero-stat-item">
+        <span class="hero-stat-label">Format</span>
+        <span class="hero-stat-value">Autopsies, SQL &amp; Architecture</span>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-header">
+      <h2>Textbook Assumptions vs. Live Reality</h2>
+      <p>Every post in this blog was born from a gap between how a system was supposed to behave and how it actually behaved in production.</p>
+    </div>
+
+    <div class="reality-grid">
+      <div class="reality-card">
+        <span class="reality-label">Database &amp; ORMs</span>
+        <h3>"The ORM handles query safety."</h3>
+        <p class="reality-vs">
+          <strong>In live:</strong> High-frequency sync bursts silently leaked server-side prepared statements until MySQL hit <code>max_prepared_stmt_count</code> and began failing unpredictably.
+        </p>
+      </div>
+      <div class="reality-card">
+        <span class="reality-label">Concurrency &amp; Reads</span>
+        <h3>"A quick SQL check is fast enough."</h3>
+        <p class="reality-vs">
+          <strong>In live:</strong> Repeated delivery-date scans and simultaneous checkouts created DB contention and risked overselling warehouse weight and order limits.
+        </p>
+      </div>
+      <div class="reality-card">
+        <span class="reality-label">Access Control</span>
+        <h3>"Menu permissions secure the app."</h3>
+        <p class="reality-vs">
+          <strong>In live:</strong> Trusting a client-supplied <code>menuid</code> header without route binding opened a CWE-285 bypass across multi-facility cold-chain operations.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section id="case-studies">
+    <div class="section-header">
+      <h2>Featured Production Chronicles</h2>
+      <p>Detailed postmortems, architectural pivots, and production-hardened designs from real systems.</p>
+    </div>
+
+    <div class="stories-grid">
+      <a class="story-card incident" href="{{ '/sql-prep-stmt' | relative_url }}">
+        <div class="story-meta">
+          <span class="story-badge badge-incident">Live Incident</span>
+          <span class="story-tag">MySQL</span>
+          <span class="story-tag">Sequelize</span>
+          <span class="story-tag">IMS &rarr; OMS</span>
+          <span class="story-tag">Plain SQL</span>
+        </div>
+        <h3>The Day Our Inventory Sync Ran Out of Prepared Statements</h3>
+        <p class="story-summary">
+          Some bugs throw a clean stack trace; others make the database look "flaky." Follow our three-stage evolution keeping Inventory (IMS) and Order Management (OMS) in sync&mdash;from Sequelize ORM to Stored Procedures to hand-built SQL&mdash;after hitting MySQL's <code>max_prepared_stmt_count</code> ceiling.
+        </p>
+        <div class="story-breakdown">
+          <div class="breakdown-item">
+            <strong>Live Symptom</strong>
+            Intermittent sync failures during 10-minute sweeps and event bursts
+          </div>
+          <div class="breakdown-item">
+            <strong>Root Cause</strong>
+            Prepared statement accumulation across pooled connections
+          </div>
+          <div class="breakdown-item">
+            <strong>Resolution</strong>
+            Controlled SQL batching &amp; zero prepared-statement overhead
+          </div>
+        </div>
+        <span class="story-cta">Read the full incident autopsy &rarr;</span>
+      </a>
+
+      <a class="story-card" href="{{ '/scaling-delivery-capacity' | relative_url }}">
+        <div class="story-meta">
+          <span class="story-badge badge-scale">Architecture &amp; Scale</span>
+          <span class="story-tag">Redis</span>
+          <span class="story-tag">Lua Scripts</span>
+          <span class="story-tag">Eventual Persistence</span>
+        </div>
+        <h3>Scaling Delivery Capacity: Architecture, Data Model, and Redis Design</h3>
+        <p class="story-summary">
+          A fulfillment center can only accept a finite number of orders and total weight per service date. As traffic grew, repeated delivery-date lookups on the customer path overloaded the database. Here is how we moved hot reads to Redis, made reservations atomic with Lua, and kept the relational DB as the durable source of truth.
+        </p>
+        <div class="story-breakdown">
+          <div class="breakdown-item">
+            <strong>Live Bottleneck</strong>
+            Multi-date availability scans &amp; concurrent checkout races
+          </div>
+          <div class="breakdown-item">
+            <strong>Key Mechanism</strong>
+            Atomic Redis Lua check-and-increment + durable event stream
+          </div>
+          <div class="breakdown-item">
+            <strong>Resilience</strong>
+            Idempotent worker persistence &amp; full cache rebuild path
+          </div>
+        </div>
+        <span class="story-cta">Explore the Redis &amp; data architecture &rarr;</span>
+      </a>
+
+      <a class="story-card security" href="{{ '/rbac-abac' | relative_url }}">
+        <div class="story-meta">
+          <span class="story-badge badge-security">Security &amp; Multi-Tenancy</span>
+          <span class="story-tag">RBAC / ABAC</span>
+          <span class="story-tag">CWE-285</span>
+          <span class="story-tag">PEP Engine</span>
+        </div>
+        <h3>Architecting Zero-Trust RBAC &amp; ABAC for B2B Food Logistics</h3>
+        <p class="story-summary">
+          In B2B food &amp; beverage supply chains, authorization protects physical cold-chain handoffs, perishable write-offs, and multi-tenant seller payouts. We audited a legacy menu-driven model, exposed critical header-spoofing and client-side check flaws, and built a high-throughput attribute-aware Policy Enforcement Point (PEP).
+        </p>
+        <div class="story-breakdown">
+          <div class="breakdown-item">
+            <strong>Vulnerability Found</strong>
+            Client-supplied <code>menuid</code> spoofing (CWE-285) &amp; unguarded mutations
+          </div>
+          <div class="breakdown-item">
+            <strong>Domain Scope</strong>
+            Multi-facility RDCs, FEFO write-offs, &amp; seller isolation
+          </div>
+          <div class="breakdown-item">
+            <strong>Architecture</strong>
+            Route-bound RBAC + attribute-evaluated ABAC policies
+          </div>
+        </div>
+        <span class="story-cta">Dive into the zero-trust design &rarr;</span>
+      </a>
+    </div>
+  </section>
+
+  <section id="playbook">
+    <div class="section-header">
+      <h2>How Every Field Note Is Written</h2>
+      <p>No hand-waving&mdash;each article follows the real lifecycle of diagnosing and fixing a live production issue.</p>
+    </div>
+
+    <div class="playbook-grid">
+      <div class="playbook-step">
+        <span class="step-num">01 / SYMPTOM</span>
+        <h3>What Broke in Live</h3>
+        <p>The exact error, latency spike, or security audit finding that triggered the investigation.</p>
+      </div>
+      <div class="playbook-step">
+        <span class="step-num">02 / AUTOPSY</span>
+        <h3>Why It Happened</h3>
+        <p>Tracing query behavior, concurrency races, and hidden infrastructure limits under load.</p>
+      </div>
+      <div class="playbook-step">
+        <span class="step-num">03 / TRADE-OFFS</span>
+        <h3>Evaluating Options</h3>
+        <p>Comparing pragmatic alternatives&mdash;including why conventional "best practices" sometimes fail.</p>
+      </div>
+      <div class="playbook-step">
+        <span class="step-num">04 / HARDENING</span>
+        <h3>Production Rollout</h3>
+        <p>Idempotency, reconciliation, observability, and recovery paths that survive real traffic.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="lessons-box">
+    <h2>Hard-Won Principles Across These Incidents</h2>
+    <ul class="lessons-list">
+      <li><strong>Availability estimates are not reservations:</strong> Reading capacity in Redis is fast, but checkout must still validate and claim capacity atomically.</li>
+      <li><strong>Abstractions leak at scale:</strong> ORMs and prepared statements simplify day-one development, yet can exhaust database-wide limits under sustained sync traffic.</li>
+      <li><strong>Never authorize against client hints:</strong> Permissions must be bound to the server-resolved route, HTTP method, and resource attributes&mdash;never UI menu IDs.</li>
+      <li><strong>Design for recovery from day one:</strong> Caches expire, workers lag, and events duplicate; idempotent persistence and deterministic rebuilds keep data trustworthy.</li>
+    </ul>
+  </section>
+
+  <div class="author-strip">
+    <div>
+      <strong>Written by Shubham Srivastava</strong>
+      <p>Engineering notes from building and scaling live backend, logistics, and distributed systems.</p>
+    </div>
+    <a class="author-link" href="mailto:smjackson94@gmail.com">Get in Touch</a>
+  </div>
+
+</div>
