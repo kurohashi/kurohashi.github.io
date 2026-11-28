@@ -51,6 +51,7 @@ plugins:
 header_pages:
   - index.md
   - sql-prep-stmt.md
+  - rbac-abac.md
 
 # Defaults
 defaults:
