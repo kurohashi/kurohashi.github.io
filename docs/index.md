@@ -658,7 +658,7 @@ nav_order: 1
       <strong>Written by Shubham Srivastava</strong>
       <p>Engineering notes from building and scaling live backend, logistics, and distributed systems.</p>
     </div>
-    <a class="author-link" href="mailto:smjackson94@gmail.com">Get in Touch</a>
+    <a class="author-link" href="https://linkedin.com/in/shubhsri" target="_blank" rel="noopener noreferrer">Chat on LinkedIn</a>
   </div>
 
 </div>
