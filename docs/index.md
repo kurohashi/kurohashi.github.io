@@ -249,6 +249,14 @@ nav_order: 1
     border-color: #059669;
   }
 
+  .story-card.fintech {
+    border-left-color: #7c3aed;
+  }
+
+  .story-card.fintech:hover {
+    border-color: #7c3aed;
+  }
+
   .story-meta {
     display: flex;
     flex-wrap: wrap;
@@ -279,6 +287,11 @@ nav_order: 1
   .badge-security {
     background: #d1fae5;
     color: #047857;
+  }
+
+  .badge-fintech {
+    background: #ede9fe;
+    color: #6d28d9;
   }
 
   .story-tag {
@@ -340,6 +353,10 @@ nav_order: 1
 
   .story-card.security .story-cta {
     color: #047857;
+  }
+
+  .story-card.fintech .story-cta {
+    color: #6d28d9;
   }
 
   /* Playbook Steps */
@@ -475,11 +492,11 @@ nav_order: 1
       </div>
       <div class="hero-stat-item">
         <span class="hero-stat-label">Core Stack</span>
-        <span class="hero-stat-value">Node.js &middot; MySQL &middot; Redis</span>
+        <span class="hero-stat-value">Node.js &middot; .NET Orleans &middot; MySQL &middot; Redis</span>
       </div>
       <div class="hero-stat-item">
         <span class="hero-stat-label">Domains</span>
-        <span class="hero-stat-value">OMS / IMS &middot; B2B Logistics</span>
+        <span class="hero-stat-value">OMS / IMS &middot; B2B Logistics &middot; Credit</span>
       </div>
       <div class="hero-stat-item">
         <span class="hero-stat-label">Format</span>
@@ -609,6 +626,35 @@ nav_order: 1
           </div>
         </div>
         <span class="story-cta">Dive into the zero-trust design &rarr;</span>
+      </a>
+
+      <a class="story-card fintech" href="{{ '/credit-platform' | relative_url }}">
+        <div class="story-meta">
+          <span class="story-badge badge-fintech">Distributed Systems</span>
+          <span class="story-tag">Microsoft Orleans</span>
+          <span class="story-tag">Virtual Actors</span>
+          <span class="story-tag">Append-Only Ledger</span>
+          <span class="story-tag">FIFO Settlement</span>
+        </div>
+        <h3>Designing a Distributed In-House B2B Credit Platform ("PayLater") with Virtual Actors</h3>
+        <p class="story-summary">
+          Operating an in-house B2B credit platform means acting like a micro-bank&mdash;where concurrent checkouts can breach credit caps and mutable balances break financial reconciliation. Here is how we built a concurrency-safe, ledger-first credit engine using Microsoft Orleans Virtual Actors, FIFO bill settlement, and automated ERP sync.
+        </p>
+        <div class="story-breakdown">
+          <div class="breakdown-item">
+            <strong>Live Challenge</strong>
+            Concurrent checkout limit races &amp; ambiguous partial repayments
+          </div>
+          <div class="breakdown-item">
+            <strong>Key Mechanism</strong>
+            Single-writer Orleans grains + append-only running-balance ledger
+          </div>
+          <div class="breakdown-item">
+            <strong>Operations</strong>
+            Deterministic FIFO settlement, temporary boosts &amp; ERP sync
+          </div>
+        </div>
+        <span class="story-cta">Explore the credit platform architecture &rarr;</span>
       </a>
     </div>
   </section>

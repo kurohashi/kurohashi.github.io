@@ -53,6 +53,7 @@ header_pages:
   - scaling-delivery-capacity.md
   - sql-prep-stmt.md
   - rbac-abac.md
+  - credit-platform.md
 
 # Defaults
 defaults:
