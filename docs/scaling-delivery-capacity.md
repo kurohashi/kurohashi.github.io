@@ -79,6 +79,7 @@ The date-selection loop starts at the requested or current eligible date and che
 
 ## System architecture
 
+```mermaid
 flowchart LR
     APP[Customer app] --> API[Delivery capacity API]
     API --> CACHE[Redis capacity view]
@@ -92,6 +93,7 @@ flowchart LR
     ADMIN[Capacity configuration] --> DB
     ADMIN --> INVALIDATE[Refresh or invalidate cache]
     INVALIDATE --> CACHE
+```
 
 The read path uses Redis for low-latency candidate-date checks. The reservation path must atomically validate and claim capacity. A persistence worker writes durable changes to the relational database. Configuration changes must refresh or invalidate affected cache entries.
 
@@ -135,6 +137,7 @@ Example hash fields include `ruleId`, `maxWeight`, `maxOrders`, `active`, and `v
 
 ## Read flow: find the earliest available date
 
+```mermaid
 sequenceDiagram
     participant C as Customer app
     participant A as Capacity API
@@ -147,6 +150,7 @@ sequenceDiagram
         A->>A: Check weight and order-count limits
     end
     A-->>C: Earliest available date (or no date)
+```
 
 A practical lookup procedure is:
 
@@ -176,6 +180,7 @@ end
 
 Do not implement this as separate `GET`/check and `INCR` operations. Two concurrent requests can both observe the same remaining capacity and overbook the date. Use integer weight units in the script where possible; define explicit overflow and input validation behavior.
 
+```mermaid
 sequenceDiagram
     participant O as Order service
     participant R as Redis
@@ -194,6 +199,7 @@ sequenceDiagram
         R-->>O: FULL
         O->>R: Try next candidate date
     end
+```
 
 The durable event must not be a best-effort side effect after a successful Redis update. Use a mechanism that safely couples the capacity mutation and event recording (for example, a Redis Stream entry written inside the same Lua operation, with appropriate Redis durability settings). If Redis persistence and database persistence cannot be made transactionally atomic, define reconciliation and recovery behavior for partial failures.
 

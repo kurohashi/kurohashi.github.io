@@ -33,6 +33,7 @@ The event path keeps the OMS fresh within seconds, and the 10-minute sweep keeps
 
 ### Data flow
 
+```mermaid
 flowchart LR
     subgraph Triggers
         T1[Cron: every 10 minFull Sync]
@@ -44,6 +45,7 @@ flowchart LR
     S -->|Sequelize ORM queries| DB[(MySQLIMS Database)]
     DB -->|stock rows| S
     S -->|stock update API| OMS[Order Management System]
+```
 
 ### The query
 
@@ -247,6 +249,7 @@ Text queries take **one round trip**. Combined with replacing the per-item updat
 
 Here are all three stages side by side:
 
+```mermaid
 flowchart TB
     subgraph S1[Stage 1: Sequelize ORM]
         direction LR
@@ -275,6 +278,7 @@ flowchart TB
 
     S1 ==>|Hypothesis: too many ORM queries| S2
     S2 ==>|Root cause: bound variables| S3
+```
 
 Across all three stages, the **triggers** stayed the same: the 10-minute full sync and document events (Order, Invoice, CN, PO, Bill, GRN). Only the mechanism between the IMS and the database changed.
 

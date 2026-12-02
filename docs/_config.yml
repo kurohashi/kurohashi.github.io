@@ -41,6 +41,10 @@ callouts:
 markdown: kramdown
 highlighter: rouge
 
+# Mermaid diagrams (just-the-docs built-in support)
+mermaid:
+  version: "10.9.1"
+
 # Plugins (GitHub Pages safe)
 plugins:
   - jekyll-feed
