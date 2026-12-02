@@ -2,7 +2,6 @@
 title: "Production Engineering Field Notes"
 description: "Real-world engineering experiences, live-environment postmortems, and architecture deep dives from scaling high-throughput production systems."
 url: "https://kurohashi.github.io"
-baseurl: "/tech"   # repo name
 
 # Theme (GitHub Pages supported)
 # theme: jekyll-theme-minimal
