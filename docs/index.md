@@ -257,6 +257,14 @@ nav_order: 1
     border-color: #7c3aed;
   }
 
+  .story-card.privacy {
+    border-left-color: #d97706;
+  }
+
+  .story-card.privacy:hover {
+    border-color: #d97706;
+  }
+
   .story-meta {
     display: flex;
     flex-wrap: wrap;
@@ -292,6 +300,11 @@ nav_order: 1
   .badge-fintech {
     background: #ede9fe;
     color: #6d28d9;
+  }
+
+  .badge-privacy {
+    background: #fef3c7;
+    color: #b45309;
   }
 
   .story-tag {
@@ -357,6 +370,10 @@ nav_order: 1
 
   .story-card.fintech .story-cta {
     color: #6d28d9;
+  }
+
+  .story-card.privacy .story-cta {
+    color: #b45309;
   }
 
   /* Playbook Steps */
@@ -496,7 +513,7 @@ nav_order: 1
       </div>
       <div class="hero-stat-item">
         <span class="hero-stat-label">Domains</span>
-        <span class="hero-stat-value">OMS / IMS &middot; B2B Logistics &middot; Credit</span>
+        <span class="hero-stat-value">OMS / IMS &middot; B2B Logistics &middot; Credit &middot; Privacy</span>
       </div>
       <div class="hero-stat-item">
         <span class="hero-stat-label">Format</span>
@@ -655,6 +672,35 @@ nav_order: 1
           </div>
         </div>
         <span class="story-cta">Explore the credit platform architecture &rarr;</span>
+      </a>
+
+      <a class="story-card privacy" href="{{ '/enterprise_user_consent_service_architecture' | relative_url }}">
+        <div class="story-meta">
+          <span class="story-badge badge-privacy">Privacy &amp; Compliance</span>
+          <span class="story-tag">MySQL 8.0+</span>
+          <span class="story-tag">Redis</span>
+          <span class="story-tag">Transactional Outbox</span>
+          <span class="story-tag">GDPR / DPDP</span>
+        </div>
+        <h3>Designing an Enterprise-Grade User Consent Service for Privacy, KYC, and Data Sharing</h3>
+        <p class="story-summary">
+          Capturing consent is only half the problem under GDPR, CCPA, and India's DPDP Rules 2025. When customers toggle third-party data sharing or withdraw consent, naive boolean flags break auditability and downstream revocation. Here is how we designed a three-plane consent platform with versioned trees, an append-only ledger, sub-10ms Redis evaluation, and a transactional outbox.
+        </p>
+        <div class="story-breakdown">
+          <div class="breakdown-item">
+            <strong>Live Challenge</strong>
+            Slow ledger lookups, policy tree integrity &amp; mobile retry duplicates
+          </div>
+          <div class="breakdown-item">
+            <strong>Key Mechanism</strong>
+            Append-only ledger + materialized current-state projection &amp; Redis
+          </div>
+          <div class="breakdown-item">
+            <strong>Event Plane</strong>
+            Transactional outbox to Kafka / SNS-SQS for KYC &amp; webhook revocation
+          </div>
+        </div>
+        <span class="story-cta">Read the consent architecture &rarr;</span>
       </a>
     </div>
   </section>

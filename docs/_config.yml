@@ -58,6 +58,7 @@ header_pages:
   - sql-prep-stmt.md
   - rbac-abac.md
   - credit-platform.md
+  - enterprise_user_consent_service_architecture.md
 
 # Defaults
 defaults:
