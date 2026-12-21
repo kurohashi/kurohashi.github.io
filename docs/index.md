@@ -209,9 +209,15 @@ nav_order: 1
   /* Article Cards */
   .stories-grid {
     display: grid;
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
     gap: 1.35rem;
     margin-bottom: 2.75rem;
+  }
+
+  @media (max-width: 520px) {
+    .stories-grid {
+      grid-template-columns: 1fr;
+    }
   }
 
   .story-card {
