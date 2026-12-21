@@ -265,6 +265,14 @@ nav_order: 1
     border-color: #d97706;
   }
 
+  .story-card.commerce {
+    border-left-color: #0d9488;
+  }
+
+  .story-card.commerce:hover {
+    border-color: #0d9488;
+  }
+
   .story-meta {
     display: flex;
     flex-wrap: wrap;
@@ -305,6 +313,11 @@ nav_order: 1
   .badge-privacy {
     background: #fef3c7;
     color: #b45309;
+  }
+
+  .badge-commerce {
+    background: #ccfbf1;
+    color: #0f766e;
   }
 
   .story-tag {
@@ -374,6 +387,10 @@ nav_order: 1
 
   .story-card.privacy .story-cta {
     color: #b45309;
+  }
+
+  .story-card.commerce .story-cta {
+    color: #0f766e;
   }
 
   /* Playbook Steps */
@@ -509,11 +526,11 @@ nav_order: 1
       </div>
       <div class="hero-stat-item">
         <span class="hero-stat-label">Core Stack</span>
-        <span class="hero-stat-value">Node.js &middot; .NET Orleans &middot; MySQL &middot; Redis</span>
+        <span class="hero-stat-value">NestJS &middot; .NET Orleans &middot; MySQL &middot; Redis</span>
       </div>
       <div class="hero-stat-item">
         <span class="hero-stat-label">Domains</span>
-        <span class="hero-stat-value">OMS / IMS &middot; B2B Logistics &middot; Credit &middot; Privacy</span>
+        <span class="hero-stat-value">OMS / IMS &middot; Logistics &middot; Credit &middot; Privacy &middot; Promos</span>
       </div>
       <div class="hero-stat-item">
         <span class="hero-stat-label">Format</span>
@@ -701,6 +718,36 @@ nav_order: 1
           </div>
         </div>
         <span class="story-cta">Read the consent architecture &rarr;</span>
+      </a>
+
+      <a class="story-card commerce" href="{{ '/coupon-engine-architecture-blog' | relative_url }}">
+        <div class="story-meta">
+          <span class="story-badge badge-commerce">Commerce &amp; Caching</span>
+          <span class="story-tag">NestJS</span>
+          <span class="story-tag">CQRS</span>
+          <span class="story-tag">MySQL</span>
+          <span class="story-tag">Redis</span>
+          <span class="story-tag">Parquet</span>
+        </div>
+        <h3>Designing a High-Throughput, Multi-Dimensional Coupon Engine in NestJS, MySQL, and Redis</h3>
+        <p class="story-summary">
+          In multi-region B2B commerce, a coupon engine quickly becomes a multi-dimensional constraint-satisfaction and distributed caching problem. Here is how we built <code>promotions-engine</code> with CQRS read/write separation, proportional line-item discount allocation, sequential stacking rules, Parquet-backed dynamic segmentation, and dual-key Redis prewarming.
+        </p>
+        <div class="story-breakdown">
+          <div class="breakdown-item">
+            <strong>Live Challenge</strong>
+            Multi-dimensional eligibility, rounding drift &amp; browse-path latency
+          </div>
+          <div class="breakdown-item">
+            <strong>Key Mechanism</strong>
+            CQRS read/write split, proportional allocation &amp; dual-key Redis cache
+          </div>
+          <div class="breakdown-item">
+            <strong>Segmentation</strong>
+            Cloud CRM &rarr; Azure Parquet (<code>hyparquet</code>) &rarr; MySQL sync
+          </div>
+        </div>
+        <span class="story-cta">Read the coupon engine deep dive &rarr;</span>
       </a>
     </div>
   </section>

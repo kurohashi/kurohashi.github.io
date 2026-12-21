@@ -59,6 +59,7 @@ header_pages:
   - rbac-abac.md
   - credit-platform.md
   - enterprise_user_consent_service_architecture.md
+  - coupon-engine-architecture-blog.md
 
 # Defaults
 defaults:

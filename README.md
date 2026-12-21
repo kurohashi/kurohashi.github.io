@@ -17,6 +17,9 @@ Live at **[kurohashi.github.io/tech](https://kurohashi.github.io/tech)** — eve
 | **[The Day Our Inventory Sync Ran Out of Prepared Statements](./docs/sql-prep-stmt.md)** | Live Incident | MySQL `max_prepared_stmt_count`, Sequelize ORM limits, Stored Procedures vs. plain SQL batching, IMS → OMS sync |
 | **[Scaling Delivery Capacity: Architecture, Data Model, and Redis Design](./docs/scaling-delivery-capacity.md)** | Architecture & Scale | Atomic Redis Lua reservations, sorted date indexes, durable event streams, idempotent async persistence |
 | **[Architecting Zero-Trust RBAC & ABAC for B2B Food Logistics](./docs/rbac-abac.md)** | Security & Multi-Tenancy | CWE-285 header-spoofing autopsy, Policy Enforcement Point (PEP), multi-facility cold chains, FEFO write-offs |
+| **[Designing a Distributed In-House B2B Credit Platform ("PayLater") with Virtual Actors](./docs/credit-platform.md)** | Distributed Systems | Microsoft Orleans Virtual Actors, append-only running-balance ledger, FIFO bill settlement, ERP sync |
+| **[Designing an Enterprise-Grade User Consent Service for Privacy, KYC, and Data Sharing](./docs/enterprise_user_consent_service_architecture.md)** | Privacy & Compliance | MySQL 8.0+, Redis sub-10ms evaluation, transactional outbox, GDPR / CCPA / DPDP Rules 2025 |
+| **[Designing a High-Throughput, Multi-Dimensional Coupon Engine in NestJS, MySQL, and Redis](./docs/coupon-engine-architecture-blog.md)** | Commerce & Caching | NestJS CQRS read/write split, proportional line-item allocation, stacking rules, Parquet segmentation, dual-key Redis cache |
 
 ---
 
@@ -29,7 +32,10 @@ Live at **[kurohashi.github.io/tech](https://kurohashi.github.io/tech)** — eve
 │   ├── index.md                 # Tech blog landing page
 │   ├── sql-prep-stmt.md         # MySQL prepared statement exhaustion postmortem
 │   ├── scaling-delivery-capacity.md  # Redis capacity reservation architecture
-│   └── rbac-abac.md             # Zero-trust RBAC/ABAC PEP engine design
+│   ├── rbac-abac.md             # Zero-trust RBAC/ABAC PEP engine design
+│   ├── credit-platform.md       # Orleans Virtual Actors B2B credit ledger
+│   ├── enterprise_user_consent_service_architecture.md  # Privacy, KYC & outbox consent service
+│   └── coupon-engine-architecture-blog.md               # NestJS CQRS coupon & promotion engine
 │
 ├── examples/                    # Multi-language prototypes & proof-of-concepts
 │   ├── node/                    # Express, JWT, Argon2, Jira ADF, RudderStack, Excel, crawlers
